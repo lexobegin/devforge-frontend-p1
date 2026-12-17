@@ -2,20 +2,23 @@
 /**
  * Arista de relación UML para React Flow.
  *
- * Representa visualmente el tipo de relación con una etiqueta y un estilo
- * distintivo:
- *   - ASOCIACION:    línea sólida + etiqueta "asociación"
- *   - AGREGACION:    línea sólida + diamante blanco (◇) al origen
- *   - COMPOSICION:   línea sólida + diamante negro (◆) al origen
- *   - DEPENDENCIA:   línea discontinua
- *   - GENERALIZACION: línea sólida + flecha triangular hueca
- *   - REALIZACION:   línea discontinua + flecha triangular hueca
+ * Notación conforme a UML 2.5.1 (OMG, formal/2017-12-05):
+ *   - ASOCIACION:     línea sólida (+ nombre y multiplicidades en los extremos)
+ *   - AGREGACION:     línea sólida + ROMBO HUECO en el extremo del "todo" (origen)
+ *   - COMPOSICION:    línea sólida + ROMBO RELLENO en el extremo del "todo" (origen)
+ *   - DEPENDENCIA:    línea DISCONTINUA + flecha abierta hacia el destino
+ *   - GENERALIZACION: línea sólida + triángulo HUECO hacia el destino (padre)
+ *   - REALIZACION:    línea DISCONTINUA + triángulo HUECO hacia el destino (interfaz)
+ *
+ * Los marcadores SVG se definen UNA sola vez en DiagramCanvas (componente
+ * <UmlMarkerDefs />) para evitar ids duplicados entre aristas.
  */
 
 import {
   BaseEdge,
   EdgeLabelRenderer,
   getBezierPath,
+  useReactFlow,
   type EdgeProps,
   type Edge,
 } from '@xyflow/react';
@@ -31,39 +34,40 @@ export interface RelationshipEdgeData extends Record<string, unknown> {
   multiplicidad_origen?: string | null;
   multiplicidad_destino?: string | null;
   nombre_asociacion?: string | null;
+  rol_origen?: string | null;
+  rol_destino?: string | null;
 }
 
 export type RelationshipEdgeType = Edge<RelationshipEdgeData, 'relationshipEdge'>;
 
 // ======================================================================
-// Estilos por tipo
+// Estilos por tipo (el rombo va en el ORIGEN; flechas apuntan al DESTINO)
 // ======================================================================
-const TIPO_ESTILO: Record<
-  TipoRelacion,
-  { stroke: string; dash?: string; markerEnd?: string }
-> = {
+interface EstiloRelacion {
+  stroke: string;
+  dash?: string;
+  markerStart?: string; // marcador en el extremo origen
+  markerEnd?: string;   // marcador en el extremo destino
+}
+
+const TIPO_ESTILO: Record<TipoRelacion, EstiloRelacion> = {
   ASOCIACION: { stroke: '#94a3b8' },
-  AGREGACION: { stroke: '#94a3b8' },
-  COMPOSICION: { stroke: '#94a3b8' },
-  DEPENDENCIA: { stroke: '#94a3b8', dash: '5,5' },
+  AGREGACION: { stroke: '#94a3b8', markerStart: 'url(#uml-aggregation)' },
+  COMPOSICION: { stroke: '#94a3b8', markerStart: 'url(#uml-composition)' },
+  DEPENDENCIA: {
+    stroke: '#94a3b8',
+    dash: '6,4',
+    markerEnd: 'url(#uml-dependencia)',
+  },
   GENERALIZACION: {
     stroke: '#94a3b8',
-    markerEnd: 'url(#uml-inheritance)',
+    markerEnd: 'url(#uml-generalizacion)',
   },
   REALIZACION: {
     stroke: '#94a3b8',
-    dash: '5,5',
-    markerEnd: 'url(#uml-inheritance)',
+    dash: '6,4',
+    markerEnd: 'url(#uml-generalizacion)',
   },
-};
-
-const TIPO_LABEL: Record<TipoRelacion, string> = {
-  ASOCIACION: '',
-  AGREGACION: '',
-  COMPOSICION: '',
-  DEPENDENCIA: 'depende',
-  GENERALIZACION: 'hereda',
-  REALIZACION: 'implementa',
 };
 
 // ======================================================================
@@ -80,6 +84,7 @@ export function RelationshipEdge({
   data,
   selected,
 }: EdgeProps<RelationshipEdgeType>) {
+  const { getZoom } = useReactFlow();
   const [edgePath, labelX, labelY] = getBezierPath({
     sourceX,
     sourceY,
@@ -90,8 +95,17 @@ export function RelationshipEdge({
   });
 
   const tipo = data?.tipo ?? 'ASOCIACION';
-  const estilo = TIPO_ESTILO[tipo];
-  const label = TIPO_LABEL[tipo];
+  const estilo = TIPO_ESTILO[tipo] ?? TIPO_ESTILO.ASOCIACION;
+
+  // Escala visual de las etiquetas: a zoom bajo se mantienen legibles
+  const escala = 1 / Math.max(getZoom(), 0.5);
+
+  // Posiciones de las etiquetas de extremo: 18% del recorrido desde
+  // cada extremo hacia el centro (ubicación estándar de multiplicidades).
+  const multOrigenX = sourceX + (labelX - sourceX) * 0.18;
+  const multOrigenY = sourceY + (labelY - sourceY) * 0.18;
+  const multDestinoX = targetX + (labelX - targetX) * 0.18;
+  const multDestinoY = targetY + (labelY - targetY) * 0.18;
 
   return (
     <>
@@ -103,66 +117,61 @@ export function RelationshipEdge({
           strokeWidth: selected ? 2 : 1.5,
           strokeDasharray: estilo.dash,
         }}
+        markerStart={estilo.markerStart}
         markerEnd={estilo.markerEnd}
       />
 
       <EdgeLabelRenderer>
-        {/* -------- Etiqueta central -------- */}
-        {(label || data?.nombre_asociacion) && (
+        {/* -------- Nombre de la asociación (centro) -------- */}
+        {data?.nombre_asociacion && (
           <div
-            className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded bg-surface-900 px-1.5 py-0.5 text-[10px] text-surface-300 ring-1 ring-surface-700"
+            className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap bg-surface-900 px-1.5 py-0.5 text-[10px] italic text-surface-200 ring-1 ring-surface-700"
             style={{
-              transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
+              transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px) scale(${escala})`,
             }}
           >
-            {data?.nombre_asociacion || label}
+            {data.nombre_asociacion}
           </div>
         )}
 
-        {/* -------- Multiplicidad origen -------- */}
-        {data?.multiplicidad_origen && (
+        {/* -------- Etiqueta de texto para dependencia -------- */}
+        {tipo === 'DEPENDENCIA' && !data?.nombre_asociacion && (
           <div
-            className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded bg-surface-900 px-1 text-[9px] font-medium text-surface-400"
+            className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap bg-surface-900 px-1.5 py-0.5 text-[10px] italic text-surface-300 ring-1 ring-surface-700"
             style={{
-              transform: `translate(-50%, -50%) translate(${(sourceX + labelX) / 2}px,${(sourceY + labelY) / 2}px)`,
+              transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px) scale(${escala})`,
             }}
           >
-            {data.multiplicidad_origen}
+            «use»
           </div>
         )}
 
-        {/* -------- Multiplicidad destino -------- */}
-        {data?.multiplicidad_destino && (
+        {/* -------- Multiplicidad + rol ORIGEN -------- */}
+        {(data?.multiplicidad_origen || data?.rol_origen) && (
           <div
-            className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded bg-surface-900 px-1 text-[9px] font-medium text-surface-400"
+            className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap bg-surface-900/95 px-1 text-[9px] font-medium text-surface-300"
             style={{
-              transform: `translate(-50%, -50%) translate(${(targetX + labelX) / 2}px,${(targetY + labelY) / 2}px)`,
+              transform: `translate(-50%, -50%) translate(${multOrigenX}px,${multOrigenY - 8}px) scale(${escala})`,
             }}
           >
-            {data.multiplicidad_destino}
+            {data.rol_origen ? `${data.rol_origen} ` : ''}
+            {data.multiplicidad_origen ?? ''}
+          </div>
+        )}
+
+        {/* -------- Multiplicidad + rol DESTINO -------- */}
+        {(data?.multiplicidad_destino || data?.rol_destino) && (
+          <div
+            className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap bg-surface-900/95 px-1 text-[9px] font-medium text-surface-300"
+            style={{
+              transform: `translate(-50%, -50%) translate(${multDestinoX}px,${multDestinoY - 8}px) scale(${escala})`,
+            }}
+          >
+            {data.rol_destino ? `${data.rol_destino} ` : ''}
+            {data.multiplicidad_destino ?? ''}
           </div>
         )}
       </EdgeLabelRenderer>
-
-      {/* Marker SVG para herencia/realización */}
-      <defs>
-        <marker
-          id="uml-inheritance"
-          viewBox="0 0 20 20"
-          refX="18"
-          refY="10"
-          markerWidth="12"
-          markerHeight="12"
-          orient="auto-start-reverse"
-        >
-          <path
-            d="M 0 0 L 20 10 L 0 20 z"
-            fill="#0f172a"
-            stroke="#94a3b8"
-            strokeWidth="1.5"
-          />
-        </marker>
-      </defs>
     </>
   );
 }
