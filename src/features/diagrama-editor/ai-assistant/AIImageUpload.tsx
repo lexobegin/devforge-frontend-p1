@@ -8,8 +8,9 @@
  * - Pegar desde el portapapeles (Ctrl+V) si el panel tiene foco.
  *
  * Envía la imagen a `aiVisionApi.reconocerParaDiagrama()` y muestra el
- * resumen de lo detectado. El usuario debe confirmar para insertar los
- * elementos en el diagrama actual.
+ * resumen de lo detectado. Al confirmar, inserta el diagrama COMPLETO:
+ * clases con sus atributos y operaciones, y las relaciones con sus
+ * multiplicidades (ya sea con LLM de visión o con el pipeline local).
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -17,10 +18,57 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Button from '@/components/Button';
 import { aiVisionApi } from '@/api';
 import { useDiagramaStore, toast } from '@/store';
+import type { AtributoUMLCreate, OperacionUMLCreate } from '@/types';
 
 interface AIImageUploadProps {
   diagramaId: number | null;
   disabled?: boolean;
+}
+
+interface ClaseDetectada {
+  nombre?: string;
+  es_abstracta?: boolean;
+  estereotipo?: string | null;
+  pos_x?: number;
+  pos_y?: number;
+  atributos?: Array<Record<string, unknown>>;
+  operaciones?: Array<Record<string, unknown>>;
+}
+
+interface RelacionDetectada {
+  origen?: string;
+  destino?: string;
+  tipo?: string;
+  multiplicidad_origen?: string | null;
+  multiplicidad_destino?: string | null;
+  nombre_asociacion?: string | null;
+  rol_origen?: string | null;
+  rol_destino?: string | null;
+}
+
+interface ResultadoVision {
+  clases: ClaseDetectada[];
+  relaciones: RelacionDetectada[];
+  advertencias: string[];
+  confianza: number | null;
+}
+
+const TIPOS_RELACION_VALIDOS = [
+  'ASOCIACION',
+  'AGREGACION',
+  'COMPOSICION',
+  'DEPENDENCIA',
+  'GENERALIZACION',
+  'REALIZACION',
+];
+
+function _claveNombre(nombre: string): string {
+  return nombre.trim().toLowerCase().replace(/[\s_]+/g, '');
+}
+
+function _num(valor: unknown, fallback: number): number {
+  const n = Number(valor);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
 export function AIImageUpload({
@@ -29,15 +77,12 @@ export function AIImageUpload({
 }: AIImageUploadProps) {
   const [arrastrando, setArrastrando] = useState(false);
   const [procesando, setProcesando] = useState(false);
-  const [resultado, setResultado] = useState<{
-    clases: Array<Record<string, unknown>>;
-    relaciones: Array<Record<string, unknown>>;
-    advertencias: string[];
-    confianza: number | null;
-  } | null>(null);
+  const [insertando, setInsertando] = useState(false);
+  const [resultado, setResultado] = useState<ResultadoVision | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const crearClase = useDiagramaStore((s) => s.crearClase);
+  const crearRelacion = useDiagramaStore((s) => s.crearRelacion);
 
   // ------------------------------------------------------------------
   // Procesar archivo
@@ -62,9 +107,11 @@ export function AIImageUpload({
           'es'
         );
         setResultado({
-          clases: resp.diagrama_reconstruido.clases,
-          relaciones: resp.diagrama_reconstruido.relaciones,
-          advertencias: resp.advertencias,
+          clases: (resp.diagrama_reconstruido.clases ??
+            []) as ClaseDetectada[],
+          relaciones: (resp.diagrama_reconstruido.relaciones ??
+            []) as RelacionDetectada[],
+          advertencias: resp.advertencias ?? [],
           confianza: resp.confianza,
         });
 
@@ -73,8 +120,14 @@ export function AIImageUpload({
             'No se detectaron clases. Probá con una imagen más nítida.'
           );
         } else {
+          const nAtributos = (resp.diagrama_reconstruido.clases ?? []).reduce(
+            (acc, c) => acc + ((c as ClaseDetectada).atributos?.length ?? 0),
+            0
+          );
           toast.success(
-            `Se detectaron ${resp.diagrama_reconstruido.clases.length} clases`
+            `Se detectaron ${resp.diagrama_reconstruido.clases.length} clases` +
+              ` y ${resp.diagrama_reconstruido.relaciones?.length ?? 0} relaciones`
+              + (nAtributos ? ` (${nAtributos} atributos)` : '')
           );
         }
       } catch (err) {
@@ -128,32 +181,147 @@ export function AIImageUpload({
   }, [procesarArchivo]);
 
   // ------------------------------------------------------------------
-  // Insertar en el diagrama
+  // Insertar en el diagrama (clases completas + relaciones)
   // ------------------------------------------------------------------
   const insertar = useCallback(async () => {
     if (!resultado) return;
+    setInsertando(true);
 
-    let insertadas = 0;
-    for (const c of resultado.clases) {
-      const nombre = String((c as { nombre?: string }).nombre ?? '').trim();
-      if (!nombre) continue;
-      try {
-        await crearClase({
-          nombre,
-          pos_x: 200 + Math.random() * 300,
-          pos_y: 150 + Math.random() * 200,
-        });
-        insertadas++;
-      } catch {
-        // Ignorar duplicados o errores puntuales
+    let clasesInsertadas = 0;
+    let atributosInsertados = 0;
+    let operacionesInsertadas = 0;
+    let relacionesInsertadas = 0;
+
+    try {
+      const yaExiste = (nombre: string) =>
+        useDiagramaStore
+          .getState()
+          .clases.some(
+            (c) => _claveNombre(c.nombre) === _claveNombre(nombre)
+          );
+
+      // 1) Insertar clases con atributos y operaciones anidados
+      for (const c of resultado.clases) {
+        const nombre = String(c.nombre ?? '').trim();
+        if (!nombre) continue;
+
+        try {
+          if (yaExiste(nombre)) continue; // merge por nombre
+
+          const atributos: AtributoUMLCreate[] = (c.atributos ?? [])
+            .map((a, i) => ({
+              nombre: String(a.nombre ?? '').trim(),
+              tipo_dato: String(a.tipo_dato ?? 'String') || 'String',
+              visibilidad: (['+', '-', '#', '~'].includes(
+                String(a.visibilidad)
+              )
+                ? String(a.visibilidad)
+                : '-') as AtributoUMLCreate['visibilidad'],
+              es_estatico: Boolean(a.es_estatico),
+              valor_defecto: (a.valor_defecto as string) ?? null,
+              orden: i,
+            }))
+            .filter((a) => a.nombre);
+
+          const operaciones: OperacionUMLCreate[] = (c.operaciones ?? [])
+            .map((o, i) => ({
+              nombre: String(o.nombre ?? '').trim(),
+              tipo_retorno: String(o.tipo_retorno ?? 'void') || 'void',
+              visibilidad: (['+', '-', '#', '~'].includes(
+                String(o.visibilidad)
+              )
+                ? String(o.visibilidad)
+                : '+') as OperacionUMLCreate['visibilidad'],
+              es_estatico: Boolean(o.es_estatico),
+              orden: i,
+              parametros: ((o.parametros ?? []) as Array<{
+                nombre?: unknown;
+                tipo_dato?: unknown;
+              }>)
+                .map((p, j) => ({
+                  nombre: String(p.nombre ?? '').trim(),
+                  tipo_dato: String(p.tipo_dato ?? 'String') || 'String',
+                  orden: j,
+                }))
+                .filter((p) => p.nombre),
+            }))
+            .filter((o) => o.nombre);
+
+          await crearClase({
+            nombre,
+            es_abstracta: Boolean(c.es_abstracta),
+            estereotipo: c.estereotipo ?? null,
+            pos_x: _num(c.pos_x, 200 + Math.random() * 300),
+            pos_y: _num(c.pos_y, 150 + Math.random() * 200),
+            atributos,
+            operaciones,
+          });
+
+          clasesInsertadas++;
+          atributosInsertados += atributos.length;
+          operacionesInsertadas += operaciones.length;
+        } catch {
+          // Ignorar duplicados o errores puntuales
+        }
       }
-    }
 
-    if (insertadas > 0) {
-      toast.success(`${insertadas} clase${insertadas > 1 ? 's' : ''} insertada${insertadas > 1 ? 's' : ''}`);
+      // 2) Insertar relaciones entre clases existentes
+      for (const r of resultado.relaciones) {
+        const origenNombre = String(r.origen ?? '').trim();
+        const destinoNombre = String(r.destino ?? '').trim();
+        if (!origenNombre || !destinoNombre) continue;
+
+        const clasesActuales = useDiagramaStore.getState().clases;
+        const buscar = (nombre: string) =>
+          clasesActuales.find(
+            (c) => _claveNombre(c.nombre) === _claveNombre(nombre)
+          );
+        const origen = buscar(origenNombre);
+        const destino = buscar(destinoNombre);
+        if (!origen || !destino || origen.id === destino.id) continue;
+
+        const tipo = String(r.tipo ?? 'ASOCIACION').toUpperCase();
+        try {
+          await crearRelacion({
+            id_clase_origen: origen.id,
+            id_clase_destino: destino.id,
+            tipo_relacion: TIPOS_RELACION_VALIDOS.includes(tipo)
+              ? (tipo as Parameters<typeof crearRelacion>[0]['tipo_relacion'])
+              : 'ASOCIACION',
+            multiplicidad_origen: r.multiplicidad_origen ?? null,
+            multiplicidad_destino: r.multiplicidad_destino ?? null,
+            nombre_asociacion: r.nombre_asociacion ?? null,
+            rol_origen: r.rol_origen ?? null,
+            rol_destino: r.rol_destino ?? null,
+          });
+          relacionesInsertadas++;
+        } catch {
+          // Relación duplicada u otro error puntual: continuar
+        }
+      }
+
+      if (clasesInsertadas > 0 || relacionesInsertadas > 0) {
+        const partes = [
+          `${clasesInsertadas} clase${clasesInsertadas !== 1 ? 's' : ''}`,
+          atributosInsertados
+            ? `${atributosInsertados} atributo${atributosInsertados !== 1 ? 's' : ''}`
+            : '',
+          operacionesInsertadas
+            ? `${operacionesInsertadas} operación${operacionesInsertadas !== 1 ? 'es' : ''}`
+            : '',
+          `${relacionesInsertadas} relación${relacionesInsertadas !== 1 ? 'es' : ''}`,
+        ].filter(Boolean);
+        toast.success(`Insertado: ${partes.join(', ')}`);
+        setResultado(null);
+      } else {
+        toast.warning(
+          'No se insertó nada: revisá si las clases ya existen en el diagrama.'
+        );
+      }
+    } finally {
+      setInsertando(false);
     }
-    setResultado(null);
-  }, [resultado, crearClase]);
+  }, [resultado, crearClase, crearRelacion]);
 
   // ------------------------------------------------------------------
   // Render
@@ -255,17 +423,25 @@ export function AIImageUpload({
                 </p>
               </div>
 
-              {/* Lista de clases */}
+              {/* Detalle de clases con atributos/operaciones */}
               {resultado.clases.length > 0 && (
-                <ul className="mt-3 space-y-0.5 text-xs text-surface-400">
-                  {resultado.clases.slice(0, 10).map((c, i) => (
-                    <li key={i} className="truncate">
-                      • {String((c as { nombre?: string }).nombre ?? '?')}
+                <ul className="mt-3 max-h-40 space-y-1 overflow-y-auto text-xs text-surface-400">
+                  {resultado.clases.slice(0, 12).map((c, i) => (
+                    <li key={i}>
+                      <span className="font-medium text-surface-200">
+                        • {String(c.nombre ?? '?')}
+                      </span>
+                      {c.atributos?.length
+                        ? ` — ${c.atributos.length} attr`
+                        : ''}
+                      {c.operaciones?.length
+                        ? ` — ${c.operaciones.length} op`
+                        : ''}
                     </li>
                   ))}
-                  {resultado.clases.length > 10 && (
+                  {resultado.clases.length > 12 && (
                     <li className="text-surface-500">
-                      … y {resultado.clases.length - 10} más
+                      … y {resultado.clases.length - 12} más
                     </li>
                   )}
                 </ul>
@@ -296,9 +472,11 @@ export function AIImageUpload({
                 size="sm"
                 fullWidth
                 onClick={() => void insertar()}
+                loading={insertando}
                 disabled={resultado.clases.length === 0}
               >
-                Insertar {resultado.clases.length} clases
+                Insertar {resultado.clases.length} clase
+                {resultado.clases.length !== 1 ? 's' : ''}
               </Button>
             </div>
           </div>

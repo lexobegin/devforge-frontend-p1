@@ -111,7 +111,7 @@ export function AIChatPanel({
                 void handleSubmit(e as unknown as FormEvent);
               }
             }}
-            placeholder="Escribí un prompt… (ej: crea la clase Paciente)"
+            placeholder="Ej: creá un diagrama de un sistema de ventas con sus clases y relaciones"
             rows={2}
             disabled={disabled || enviando}
             className="input-base resize-none text-sm"

@@ -3,13 +3,19 @@
  * Hook para interactuar con la IA (prompts de voz/texto).
  *
  * Flujo:
- * 1. Envía el prompt al backend (`iaApi.enviarPrompt`).
+ * 1. Envía el prompt al backend (`iaApi.enviarPrompt`) junto con el
+ *    contexto de clases existentes (para que la IA reutilice el modelo).
  * 2. Recibe la respuesta con las acciones propuestas (aún NO aplicadas).
+ *    El backend (con LLM configurado) puede proponer un DIAGRAMA COMPLETO:
+ *    - CREAR_CLASE_COMPLETA: clase con atributos y operaciones anidados.
+ *    - CREAR_RELACION: relación entre dos clases (por nombre).
+ *    También mantiene soporte de las acciones concretas clásicas
+ *    (CREAR_CLASE, AGREGAR_ATRIBUTO).
  * 3. El usuario confirma → se aplican localmente al store + se marca la
  *    interacción como aplicada en el backend.
  */
 
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 
 import { iaApi } from '@/api';
 import { useDiagramaStore, toast } from '@/store';
@@ -18,6 +24,27 @@ import type {
   CanalIA,
   RespuestaIA,
 } from '@/api/iaApi';
+import type {
+  AtributoUMLCreate,
+  OperacionUMLCreate,
+  TipoRelacion,
+} from '@/types';
+
+const TIPOS_RELACION: TipoRelacion[] = [
+  'ASOCIACION',
+  'AGREGACION',
+  'COMPOSICION',
+  'DEPENDENCIA',
+  'GENERALIZACION',
+  'REALIZACION',
+];
+
+function _tipoRelacion(valor: unknown): TipoRelacion {
+  const t = String(valor ?? 'ASOCIACION').toUpperCase();
+  return (TIPOS_RELACION as string[]).includes(t)
+    ? (t as TipoRelacion)
+    : 'ASOCIACION';
+}
 
 interface ChatMessage {
   id: string;
@@ -46,7 +73,12 @@ export function useAIPrompt(
   // Aplicadores locales (desde el store del diagrama)
   const crearClase = useDiagramaStore((s) => s.crearClase);
   const agregarAtributo = useDiagramaStore((s) => s.agregarAtributo);
+  const crearRelacion = useDiagramaStore((s) => s.crearRelacion);
   const clases = useDiagramaStore((s) => s.clases);
+
+  // Lista fresca de clases (para las relaciones tras crear clases nuevas)
+  const clasesRef = useRef(clases);
+  clasesRef.current = clases;
 
   // ------------------------------------------------------------------
   // Enviar prompt
@@ -68,6 +100,10 @@ export function useAIPrompt(
           texto_prompt: texto.trim(),
           canal,
           id_diagrama: diagramaId,
+          // Contexto para que la IA conozca el modelo actual
+          contexto: {
+            clases_existentes: clasesRef.current.map((c) => c.nombre),
+          },
         });
 
         const assistantMsg: ChatMessage = {
@@ -111,18 +147,23 @@ export function useAIPrompt(
       if (!mensaje || !mensaje.acciones || mensaje.aplicada) return;
 
       let aplicadas = 0;
+      let fallidas = 0;
       for (const accion of mensaje.acciones) {
         try {
           await aplicarAccionLocal(accion, {
             crearClase,
             agregarAtributo,
-            clases,
+            crearRelacion,
+            // Leer SIEMPRE el estado fresco del store (no el snapshot del
+            // render), porque las acciones previas del loop crean clases
+            // que las relaciones posteriores necesitan encontrar.
+            getClases: () => useDiagramaStore.getState().clases,
           });
           aplicadas++;
         } catch (err) {
-          toast.error(
-            err instanceof Error ? err.message : 'No se pudo aplicar una acción'
-          );
+          fallidas++;
+          // No interrumpir el resto de acciones por una falla puntual
+          console.warn('[IA] acción no aplicada:', accion.tipo, err);
         }
       }
 
@@ -132,14 +173,18 @@ export function useAIPrompt(
             m.id === mensajeId ? { ...m, aplicada: true } : m
           )
         );
+        const detalle =
+          fallidas > 0 ? ` (${fallidas} no aplicada${fallidas > 1 ? 's' : ''})` : '';
         toast.success(
           `${aplicadas} acción${aplicadas > 1 ? 'es' : ''} aplicada${
             aplicadas > 1 ? 's' : ''
-          }`
+          }${detalle}`
         );
+      } else if (fallidas > 0) {
+        toast.error('No se pudo aplicar ninguna acción');
       }
     },
-    [mensajes, crearClase, agregarAtributo, clases]
+    [mensajes, crearClase, agregarAtributo, crearRelacion]
   );
 
   // ------------------------------------------------------------------
@@ -162,14 +207,54 @@ export function useAIPrompt(
 interface AplicadoresLocales {
   crearClase: (payload: {
     nombre: string;
+    es_abstracta?: boolean;
+    estereotipo?: string | null;
     pos_x?: number;
     pos_y?: number;
-  }) => Promise<{ id: number }>;
+    atributos?: AtributoUMLCreate[];
+    operaciones?: OperacionUMLCreate[];
+  }) => Promise<{ id: number; nombre: string }>;
   agregarAtributo: (
     claseId: number,
     payload: { nombre: string; tipo_dato: string }
   ) => Promise<unknown>;
-  clases: Array<{ id: number; nombre: string }>;
+  crearRelacion: (payload: {
+    id_clase_origen: number;
+    id_clase_destino: number;
+    tipo_relacion: TipoRelacion;
+    multiplicidad_origen?: string | null;
+    multiplicidad_destino?: string | null;
+    nombre_asociacion?: string | null;
+    rol_origen?: string | null;
+    rol_destino?: string | null;
+  }) => Promise<unknown>;
+  getClases: () => Array<{ id: number; nombre: string }>;
+}
+
+interface AtributoIA {
+  nombre: string;
+  tipo_dato?: string;
+  visibilidad?: string;
+  es_estatico?: boolean;
+  valor_defecto?: string | null;
+}
+
+interface OperacionIA {
+  nombre: string;
+  tipo_retorno?: string;
+  visibilidad?: string;
+  es_estatico?: boolean;
+  parametros?: Array<{ nombre: string; tipo_dato?: string }>;
+}
+
+function _clasePorNombre(
+  nombre: string,
+  clases: Array<{ id: number; nombre: string }>
+): { id: number; nombre: string } | undefined {
+  const clave = nombre.trim().toLowerCase().replace(/[\s_]+/g, '');
+  return clases.find(
+    (c) => c.nombre.toLowerCase().replace(/[\s_]+/g, '') === clave
+  );
 }
 
 async function aplicarAccionLocal(
@@ -179,15 +264,96 @@ async function aplicarAccionLocal(
   const tipo = accion.tipo.toUpperCase();
   const payload = accion.payload ?? {};
 
-  // --- CREAR_CLASE ---
+  // --- CREAR_CLASE_COMPLETA (clase con atributos y operaciones) ---
+  if (tipo === 'CREAR_CLASE_COMPLETA') {
+    const nombre = String(payload.nombre ?? '').trim();
+    if (!nombre) throw new Error('Acción sin nombre de clase');
+
+    // Si ya existe una clase con ese nombre, no duplicarla
+    if (_clasePorNombre(nombre, ap.getClases())) return;
+
+    const atributos: AtributoUMLCreate[] = (
+      (payload.atributos as AtributoIA[] | undefined) ?? []
+    ).map((a, i) => ({
+      nombre: String(a.nombre ?? '').trim(),
+      tipo_dato: String(a.tipo_dato ?? 'String'),
+      visibilidad: (['+', '-', '#', '~'].includes(a.visibilidad ?? '')
+        ? a.visibilidad
+        : '-') as AtributoUMLCreate['visibilidad'],
+      es_estatico: Boolean(a.es_estatico),
+      valor_defecto: a.valor_defecto ?? null,
+      orden: i,
+    }));
+
+    const operaciones: OperacionUMLCreate[] = (
+      (payload.operaciones as OperacionIA[] | undefined) ?? []
+    ).map((o, i) => ({
+      nombre: String(o.nombre ?? '').trim(),
+      tipo_retorno: String(o.tipo_retorno ?? 'void'),
+      visibilidad: (['+', '-', '#', '~'].includes(o.visibilidad ?? '')
+        ? o.visibilidad
+        : '+') as OperacionUMLCreate['visibilidad'],
+      es_estatico: Boolean(o.es_estatico),
+      orden: i,
+      parametros: ((o.parametros ?? []) as Array<{
+        nombre: string;
+        tipo_dato?: string;
+      }>)
+        .filter((p) => String(p.nombre ?? '').trim())
+        .map((p, j) => ({
+          nombre: String(p.nombre).trim(),
+          tipo_dato: String(p.tipo_dato ?? 'String'),
+          orden: j,
+        })),
+    }));
+
+    await ap.crearClase({
+      nombre,
+      es_abstracta: Boolean(payload.es_abstracta),
+      estereotipo: (payload.estereotipo as string | null) ?? null,
+      pos_x: Number(payload.pos_x ?? 0) || 200 + Math.random() * 300,
+      pos_y: Number(payload.pos_y ?? 0) || 150 + Math.random() * 200,
+      atributos,
+      operaciones,
+    });
+    return;
+  }
+
+  // --- CREAR_CLASE (solo nombre, acción concreta clásica) ---
   if (tipo === 'CREAR_CLASE') {
     const nombre = String(payload.nombre ?? '').trim();
     if (!nombre) throw new Error('Acción sin nombre de clase');
-    // Posición aleatoria razonable
+    if (_clasePorNombre(nombre, ap.getClases())) return; // ya existe
     await ap.crearClase({
       nombre,
       pos_x: 200 + Math.random() * 300,
       pos_y: 150 + Math.random() * 200,
+    });
+    return;
+  }
+
+  // --- CREAR_RELACION (entre clases existentes, por nombre) ---
+  if (tipo === 'CREAR_RELACION') {
+    const origenNombre = String(payload.origen ?? '').trim();
+    const destinoNombre = String(payload.destino ?? '').trim();
+    if (!origenNombre || !destinoNombre) {
+      throw new Error('Relación sin origen o destino');
+    }
+    const origen = _clasePorNombre(origenNombre, ap.getClases());
+    const destino = _clasePorNombre(destinoNombre, ap.getClases());
+    if (!origen) throw new Error(`No se encontró la clase "${origenNombre}"`);
+    if (!destino) throw new Error(`No se encontró la clase "${destinoNombre}"`);
+    if (origen.id === destino.id) return; // evitar self-loop
+
+    await ap.crearRelacion({
+      id_clase_origen: origen.id,
+      id_clase_destino: destino.id,
+      tipo_relacion: _tipoRelacion(payload.tipo),
+      multiplicidad_origen: (payload.multiplicidad_origen as string) ?? null,
+      multiplicidad_destino: (payload.multiplicidad_destino as string) ?? null,
+      nombre_asociacion: (payload.nombre_asociacion as string) ?? null,
+      rol_origen: (payload.rol_origen as string) ?? null,
+      rol_destino: (payload.rol_destino as string) ?? null,
     });
     return;
   }
@@ -200,9 +366,7 @@ async function aplicarAccionLocal(
     if (!claseNombre || !atributoNombre) {
       throw new Error('Faltan datos para agregar el atributo');
     }
-    const clase = ap.clases.find(
-      (c) => c.nombre.toLowerCase() === claseNombre.toLowerCase()
-    );
+    const clase = _clasePorNombre(claseNombre, ap.getClases());
     if (!clase) {
       throw new Error(`No se encontró la clase "${claseNombre}"`);
     }

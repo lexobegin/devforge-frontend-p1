@@ -2,18 +2,21 @@
 /**
  * Nodo de clase UML para React Flow.
  *
- * Renderiza visualmente:
+ * Notación conforme a UML 2.5.1 (OMG, formal/2017-12-05, §11.4.4):
  *   ┌───────────────────────────┐
- *   │ <<stereotype>>            │
+ *   │ <<estereotipo>>           │
  *   │ NombreClase               │  (en cursiva si es_abstracta)
  *   ├───────────────────────────┤
- *   │ - atributo: Tipo          │
+ *   │ - atributo: Tipo          │  (subrayado si es_estatico)
  *   │ + otroAtributo: Tipo      │
  *   ├───────────────────────────┤
- *   │ + operacion(): Tipo       │
+ *   │ + operacion(p: T): R      │
  *   └───────────────────────────┘
  *
- * Se registra como tipo `classNode` en React Flow.
+ * - El rectángulo tiene esquinas RECTAS (sin bordes redondeados).
+ * - Los tres compartimentos se dibujan siempre (los vacíos, con altura
+ *   mínima), como en las herramientas UML convencionales.
+ * - Se registra como tipo `classNode` en React Flow.
  */
 
 import { Handle, Position, type NodeProps, type Node } from '@xyflow/react';
@@ -32,7 +35,7 @@ export interface ClassNodeData extends Record<string, unknown> {
 export type ClassNodeType = Node<ClassNodeData, 'classNode'>;
 
 // ======================================================================
-// Iconos de visibilidad
+// Símbolos de visibilidad (UML 2.5.1 §9.2.4: + - # ~)
 // ======================================================================
 const VIS_SIMBOLO: Record<string, string> = {
   '+': '+',
@@ -51,7 +54,8 @@ export function ClassNode({ data, selected }: NodeProps<ClassNodeType>) {
   return (
     <div
       className={[
-        'min-w-[200px] max-w-[280px] rounded-md border-2 bg-surface-900 text-surface-100 shadow-lg',
+        // UML 2.5.1: rectángulo con esquinas rectas (sin rounded-*)
+        'min-w-[200px] max-w-[300px] border-2 bg-surface-900 text-surface-100 shadow-lg',
         selected
           ? 'border-brand-500 ring-2 ring-brand-500/30'
           : 'border-surface-600',
@@ -86,7 +90,7 @@ export function ClassNode({ data, selected }: NodeProps<ClassNodeType>) {
         className="!h-2 !w-2 !border-surface-900 !bg-surface-500"
       />
 
-      {/* -------- Cabecera: estereotipo + nombre -------- */}
+      {/* -------- Compartimento 1: estereotipo + nombre -------- */}
       <div className="border-b border-surface-700 px-3 py-2 text-center">
         {clase.estereotipo && (
           <p className="text-[10px] uppercase tracking-wider text-surface-400">
@@ -96,6 +100,7 @@ export function ClassNode({ data, selected }: NodeProps<ClassNodeType>) {
         <p
           className={[
             'text-sm font-semibold leading-tight text-surface-100',
+            // UML 2.5.1: nombre de clase abstracta en cursiva
             abstracta ? 'italic' : '',
           ].join(' ')}
         >
@@ -103,10 +108,12 @@ export function ClassNode({ data, selected }: NodeProps<ClassNodeType>) {
         </p>
       </div>
 
-      {/* -------- Atributos -------- */}
-      {clase.atributos.length > 0 && (
-        <div className="border-b border-surface-700 px-3 py-1.5">
-          {clase.atributos.map((a) => (
+      {/* -------- Compartimento 2: atributos (siempre visible) -------- */}
+      <div className="min-h-[14px] border-b border-surface-700 px-3 py-1.5">
+        {clase.atributos.map((a) => {
+          // valor por defecto: "= valor" según la notación UML
+          const def = a.valor_defecto ? ` = ${a.valor_defecto}` : '';
+          return (
             <p
               key={a.id}
               className="truncate text-[11px] leading-5 text-surface-300"
@@ -118,39 +125,42 @@ export function ClassNode({ data, selected }: NodeProps<ClassNodeType>) {
               <span className={a.es_estatico ? 'underline' : ''}>
                 {a.nombre}
               </span>
-              <span className="text-surface-500">: {a.tipo_dato}</span>
+              <span className="text-surface-500">
+                : {a.tipo_dato}
+                {def}
+              </span>
             </p>
-          ))}
-        </div>
-      )}
+          );
+        })}
+      </div>
 
-      {/* -------- Operaciones -------- */}
-      {clase.operaciones.length > 0 && (
-        <div className="px-3 py-1.5">
-          {clase.operaciones.map((op) => {
-            const params = op.parametros
-              .map((p) => `${p.nombre}: ${p.tipo_dato}`)
-              .join(', ');
-            return (
-              <p
-                key={op.id}
-                className="truncate text-[11px] leading-5 text-surface-300"
-                title={`${op.nombre}(${params}): ${op.tipo_retorno}`}
+      {/* -------- Compartimento 3: operaciones (siempre visible) -------- */}
+      <div className="min-h-[14px] px-3 py-1.5">
+        {clase.operaciones.map((op) => {
+          const params = op.parametros
+            .map((p) => `${p.nombre}: ${p.tipo_dato}`)
+            .join(', ');
+          return (
+            <p
+              key={op.id}
+              className="truncate text-[11px] leading-5 text-surface-300"
+              title={`${op.nombre}(${params}): ${op.tipo_retorno}`}
+            >
+              <span className="mr-1 text-surface-500">
+                {VIS_SIMBOLO[op.visibilidad] ?? '+'}
+              </span>
+              <span
+                className={op.es_estatico ? 'underline' : ''}
               >
-                <span className="mr-1 text-surface-500">
-                  {VIS_SIMBOLO[op.visibilidad] ?? '+'}
-                </span>
-                <span className={op.es_estatico ? 'underline' : ''}>
-                  {op.nombre}
-                </span>
-                <span className="text-surface-500">
-                  ({params}): {op.tipo_retorno}
-                </span>
-              </p>
-            );
-          })}
-        </div>
-      )}
+                {op.nombre}
+              </span>
+              <span className="text-surface-500">
+                ({params}): {op.tipo_retorno}
+              </span>
+            </p>
+          );
+        })}
+      </div>
 
       {/* -------- Badge de colaborador -------- */}
       {seleccionadaPor && (

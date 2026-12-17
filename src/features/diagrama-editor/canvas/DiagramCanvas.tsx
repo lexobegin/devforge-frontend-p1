@@ -40,6 +40,7 @@ import type { ClaseUML } from "@/types";
 import CanvasToolbar from "./CanvasToolbar";
 import ClassNode from "./ClassNode";
 import RelationshipEdge from "./RelationshipEdge";
+import UmlMarkerDefs from "./UmlMarkerDefs";
 
 // ======================================================================
 // Registro de tipos (fuera del componente para evitar re-renders)
@@ -120,6 +121,8 @@ function DiagramCanvasInner() {
           multiplicidad_origen: r.multiplicidad_origen,
           multiplicidad_destino: r.multiplicidad_destino,
           nombre_asociacion: r.nombre_asociacion,
+          rol_origen: r.rol_origen,
+          rol_destino: r.rol_destino,
         },
         selected: seleccion?.tipo === "relacion" && seleccion.id === r.id,
       })),
@@ -304,6 +307,9 @@ function DiagramCanvasInner() {
       ref={wrapperRef}
       onMouseMove={handleMouseMove}
     >
+      {/* Marcadores UML (rombos, triángulos, flechas) — una sola vez */}
+      <UmlMarkerDefs />
+
       <ReactFlow
         nodes={nodes}
         edges={edges}
