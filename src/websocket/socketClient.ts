@@ -57,6 +57,14 @@ export class SocketClient {
   private reconnectTimer: number | null = null;
   private heartbeatTimer: number | null = null;
   private manualClose = false;
+  /**
+   * Cierre solicitado mientras el socket aún estaba en estado CONNECTING.
+   * Cerrar un WebSocket durante el handshake dispara el error del
+   * navegador "WebSocket is closed before the connection is established"
+   * (ocurría con React StrictMode, recargas y cambio rápido de diagrama).
+   * En su lugar, marcamos la intención y cerramos en cuanto abra.
+   */
+  private closePending = false;
 
   constructor(options: SocketClientOptions) {
     this.diagramaId = options.diagramaId;
@@ -77,17 +85,24 @@ export class SocketClient {
 
   connect(): void {
     this.manualClose = false;
+    this.closePending = false;
     this.openSocket();
   }
 
   close(): void {
     this.manualClose = true;
+    this.closePending = true;
     this.clearTimers();
     if (this.ws) {
-      try {
-        this.ws.close(WS_CLOSE_CODES.NORMAL, 'Cierre manual');
-      } catch {
-        /* noop */
+      const socket = this.ws;
+      if (socket.readyState === WebSocket.CONNECTING) {
+        // NO cerrar todavía: onopen detectará closePending y cerrará.
+      } else {
+        try {
+          socket.close(WS_CLOSE_CODES.NORMAL, 'Cierre manual');
+        } catch {
+          /* noop */
+        }
       }
       this.ws = null;
     }
@@ -155,6 +170,18 @@ export class SocketClient {
     this.ws = socket;
 
     socket.onopen = () => {
+      // ¿Nos pidieron cerrar mientras el handshake estaba en curso?
+      // (StrictMode, recarga, cambio de diagrama). Cerrar de inmediato
+      // y sin iniciar heartbeat ni notificar conexión.
+      if (this.closePending) {
+        try {
+          socket.close(WS_CLOSE_CODES.NORMAL, 'Cierre manual');
+        } catch {
+          /* noop */
+        }
+        return;
+      }
+      this.closePending = false;
       this.reconnectAttempts = 0;
       this.setStatus('connected');
       this.handlers.onOpen?.();

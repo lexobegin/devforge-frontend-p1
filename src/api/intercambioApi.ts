@@ -112,6 +112,40 @@ export const intercambioApi = {
   // DESCARGA
   // ------------------------------------------------------------------
   /**
+   * Descarga REAL del archivo exportado (no abre una pestaña).
+   *
+   * Por qué blob y no un <a href download>: el atributo `download` es
+   * IGNORADO por el navegador en URLs cross-origin (frontend:5173 →
+   * backend:8000), así que el navegador termina abriendo el XML en una
+   * pestaña. Trayendo el archivo como blob y creando un object-URL local,
+   * el guardado funciona siempre, sin abrir pestañas.
+   */
+  async descargarArchivo(url: string, nombreArchivo?: string): Promise<void> {
+    const resp = await fetch(url, { credentials: 'omit' });
+    if (!resp.ok) {
+      throw new Error(
+        `No se pudo descargar el archivo (HTTP ${resp.status})`
+      );
+    }
+    const blob = await resp.blob();
+
+    const nombre =
+      nombreArchivo ||
+      url.split('/').pop()?.split('?')[0] ||
+      'diagrama.xmi';
+
+    const objectUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objectUrl;
+    a.download = nombre;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    // Liberar el object URL al rato (por si el navegador aún escribe)
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+  },
+
+  /**
    * Construye la URL absoluta de descarga de un archivo exportado.
    * El backend devuelve `ruta_archivo` (relativa); aquí la convertimos
    * a URL absoluta usando el `download_url` que ya viene del backend

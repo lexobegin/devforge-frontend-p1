@@ -15,6 +15,7 @@ import { useState } from 'react';
 import AIChatPanel from './AIChatPanel';
 import AIImageUpload from './AIImageUpload';
 import AIVoiceButton from './AIVoiceButton';
+import AIEstadoBadge from './AIEstadoBadge';
 import { useAIPrompt } from './useAIPrompt';
 
 // ======================================================================
@@ -65,6 +66,7 @@ export function AIPanel({
           <span className="text-sm font-semibold text-surface-100">
             Asistente IA
           </span>
+          <AIEstadoBadge />
         </div>
 
         <button

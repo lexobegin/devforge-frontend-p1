@@ -12,7 +12,7 @@
  *   └────────────────────────────────┴─────────────┘
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 
 import Button from '@/components/Button';
@@ -21,6 +21,7 @@ import {
   useDiagramaStore,
   useProyectoStore,
   useAuthStore,
+  toast,
 } from '@/store';
 import DiagramCanvas from './canvas/DiagramCanvas';
 import DiagramSidebar from './panels/DiagramSidebar';
@@ -28,6 +29,8 @@ import AIPanel from './ai-assistant/AIPanel';
 import { useDiagramSocket } from './hooks/useDiagramSocket';
 import { ExportModal } from '@/features/intercambio/ExportModal';
 import { ImportModal } from '@/features/intercambio/ImportModal';
+import { useOnlineStatus } from '@/hooks/useOnlineStatus';
+import { syncManager } from '@/offline';
 
 import { VersionHistoryPanel } from '@/features/trazabilidad/VersionHistoryPanel';
 import { CommentsPanel } from '@/features/trazabilidad/CommentsPanel';
@@ -58,6 +61,70 @@ export function DiagramEditorPage() {
   const [importModalAbierto, setImportModalAbierto] = useState(false);
 
   const [generarModalAbierto, setGenerarModalAbierto] = useState(false);
+
+  // ------------------------------------------------------------------
+  // OFFLINE/ONLINE: cuando el backend vuelve a estar disponible (el hook
+  // useOnlineStatus ahora hace ping real a GET /health), se sincroniza la
+  // cola de cambios offline (IndexedDB → backend) y se recarga el diagrama
+  // para obtener los ids reales de los elementos creados offline.
+  // ------------------------------------------------------------------
+  const { online, pendientes } = useOnlineStatus();
+  const [sincronizando, setSincronizando] = useState(false);
+  const prevOnline = useRef(online);
+
+  useEffect(() => {
+    const volvio = !prevOnline.current && online;
+    prevOnline.current = online;
+    if (!volvio || !id) return;
+
+    void (async () => {
+      setSincronizando(true);
+      try {
+        const res = await syncManager.sincronizarDiagrama(id);
+        if (res.sincronizados > 0) {
+          toast.success(
+            `Sincronizados ${res.sincronizados} cambio(s) hecho(s) sin conexión`
+          );
+        }
+        if (res.conflictos > 0) {
+          toast.warning(
+            `${res.conflictos} cambio(s) quedaron en conflicto por revisar`
+          );
+        }
+      } catch {
+        // Aún sin acceso al backend: la cola queda pendiente
+      } finally {
+        setSincronizando(false);
+        void cargarDiagrama(id); // refresca ids reales desde el backend
+      }
+    })();
+  }, [online, id, cargarDiagrama]);
+
+  const sincronizarAhora = async () => {
+    if (!id) return;
+    setSincronizando(true);
+    try {
+      const res = await syncManager.sincronizarDiagrama(id);
+      if (res.sincronizados > 0) {
+        toast.success(
+          `Sincronización completa: ${res.sincronizados} cambio(s) enviados`
+        );
+      } else if (res.conflictos > 0) {
+        toast.warning(
+          `${res.conflictos} cambio(s) en conflicto (revisa el proyecto)`
+        );
+      } else {
+        toast.success('Todo está sincronizado');
+      }
+      void cargarDiagrama(id);
+    } catch {
+      toast.error(
+        'No se pudo conectar con el servidor. Los cambios siguen guardados en este navegador.'
+      );
+    } finally {
+      setSincronizando(false);
+    }
+  };
 
   useEffect(() => {
     if (!id) return;
@@ -129,6 +196,26 @@ export function DiagramEditorPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          {/* Badge de estado de conexión + cambios pendientes */}
+          {!online ? (
+            <span
+              className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-300"
+              title="Estás editando sin conexión. Los cambios se guardan en este navegador y se sincronizan al volver."
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+              Offline{pendientes > 0 && ` · ${pendientes} pendiente${pendientes === 1 ? '' : 's'}`}
+            </span>
+          ) : pendientes > 0 ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void sincronizarAhora()}
+              loading={sincronizando}
+              title="Enviar los cambios hechos offline al servidor"
+            >
+              Sincronizar ({pendientes})
+            </Button>
+          ) : null}
           <Button
             variant="ghost"
             size="sm"

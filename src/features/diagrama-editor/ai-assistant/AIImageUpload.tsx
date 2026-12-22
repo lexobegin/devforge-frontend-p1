@@ -44,6 +44,8 @@ interface RelacionDetectada {
   nombre_asociacion?: string | null;
   rol_origen?: string | null;
   rol_destino?: string | null;
+  /** Clase de asociación (tabla intermedia M:N) detectada en la imagen. */
+  clase_asociacion?: string | null;
 }
 
 interface ResultadoVision {
@@ -281,6 +283,20 @@ export function AIImageUpload({
         if (!origen || !destino || origen.id === destino.id) continue;
 
         const tipo = String(r.tipo ?? 'ASOCIACION').toUpperCase();
+
+        // Clase de asociación (tabla intermedia M:N): por nombre → id
+        const claseAsocNombre = String(r.clase_asociacion ?? '').trim();
+        let claseAsociacionId: number | null = null;
+        if (claseAsocNombre) {
+          const clasesActualesAC = useDiagramaStore.getState().clases;
+          const ac = clasesActualesAC.find(
+            (c) => _claveNombre(c.nombre) === _claveNombre(claseAsocNombre),
+          );
+          if (ac && ac.id !== origen.id && ac.id !== destino.id) {
+            claseAsociacionId = ac.id;
+          }
+        }
+
         try {
           await crearRelacion({
             id_clase_origen: origen.id,
@@ -293,6 +309,7 @@ export function AIImageUpload({
             nombre_asociacion: r.nombre_asociacion ?? null,
             rol_origen: r.rol_origen ?? null,
             rol_destino: r.rol_destino ?? null,
+            clase_asociacion_id: claseAsociacionId,
           });
           relacionesInsertadas++;
         } catch {

@@ -29,6 +29,8 @@ export function ExportModal({ open, onClose, diagramaId }: ExportModalProps) {
   const [formato, setFormato] = useState<FormatoIntercambio>('XMI');
   const [exportando, setExportando] = useState(false);
   const [urlDescarga, setUrlDescarga] = useState<string | null>(null);
+  const [nombreArchivo, setNombreArchivo] = useState<string>('');
+  const [descargando, setDescargando] = useState(false);
 
   const handleExportar = async () => {
     setExportando(true);
@@ -36,7 +38,19 @@ export function ExportModal({ open, onClose, diagramaId }: ExportModalProps) {
     try {
       const resultado = await intercambioApi.exportar(diagramaId, formato);
       setUrlDescarga(resultado.download_url);
+      setNombreArchivo(resultado.exportacion?.ruta_archivo || '');
       toast.success('Diagrama exportado');
+
+      // Descarga directa automática (sin abrir pestañas)
+      try {
+        await intercambioApi.descargarArchivo(
+          resultado.download_url,
+          resultado.exportacion?.ruta_archivo
+        );
+      } catch {
+        // Si la descarga automática falla, el usuario puede usar el botón
+        toast.error('No se pudo iniciar la descarga automática; use el botón');
+      }
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : 'No se pudo exportar'
@@ -46,8 +60,22 @@ export function ExportModal({ open, onClose, diagramaId }: ExportModalProps) {
     }
   };
 
+  const handleDescargar = async () => {
+    if (!urlDescarga) return;
+    setDescargando(true);
+    try {
+      await intercambioApi.descargarArchivo(urlDescarga, nombreArchivo);
+      toast.success('Descarga iniciada');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Error al descargar');
+    } finally {
+      setDescargando(false);
+    }
+  };
+
   const handleClose = () => {
     setUrlDescarga(null);
+    setNombreArchivo('');
     setFormato('XMI');
     onClose();
   };
@@ -64,18 +92,16 @@ export function ExportModal({ open, onClose, diagramaId }: ExportModalProps) {
             Cerrar
           </Button>
           {urlDescarga && (
-            <a
-              href={urlDescarga}
-              download
-              className="btn-primary"
-              target="_blank"
-              rel="noreferrer"
+            <Button
+              variant="primary"
+              onClick={() => void handleDescargar()}
+              loading={descargando}
             >
               Descargar
-            </a>
+            </Button>
           )}
           <Button
-            variant="primary"
+            variant="secondary"
             onClick={() => void handleExportar()}
             loading={exportando}
           >
@@ -102,20 +128,24 @@ export function ExportModal({ open, onClose, diagramaId }: ExportModalProps) {
         {urlDescarga && (
           <div className="rounded border border-success/30 bg-success/10 p-3">
             <p className="text-sm font-medium text-success">
-              ✓ Exportación lista
+              ✓ Exportación lista — el archivo se está descargando
             </p>
             <p className="mt-1 break-all text-xs text-surface-400">
-              {urlDescarga}
+              {nombreArchivo || urlDescarga}
             </p>
-            <a
-              href={urlDescarga}
-              download
-              target="_blank"
-              rel="noreferrer"
-              className="mt-2 inline-block text-xs font-medium text-brand-400 hover:text-brand-300"
-            >
-              Abrir en nueva pestaña →
-            </a>
+            {descargando ? (
+              <p className="mt-2 text-xs font-medium text-brand-400">
+                Preparando descarga…
+              </p>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleDescargar()}
+                className="mt-2 inline-block text-xs font-medium text-brand-400 hover:text-brand-300"
+              >
+                Descargar de nuevo →
+              </button>
+            )}
           </div>
         )}
 

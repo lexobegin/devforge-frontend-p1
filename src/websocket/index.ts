@@ -9,6 +9,12 @@ export {
 } from './socketClient';
 
 export {
+  registrarEmisorDiagrama,
+  emitirCambioDiagrama,
+  emitirPosicionClase,
+} from './diagramEventBus';
+
+export {
   WS_CLOSE_CODES,
   describeCloseCode,
 } from './collaborationEvents';
