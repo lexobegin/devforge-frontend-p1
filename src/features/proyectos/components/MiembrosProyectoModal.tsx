@@ -4,17 +4,21 @@
  *
  * - Lista los miembros actuales con su rol.
  * - Permite al PROPIETARIO cambiar roles y quitar miembros.
- * - Permite agregar un nuevo miembro por email.
+ * - Permite agregar un nuevo miembro con un SELECTOR CON BUSCADOR
+ *   (por nombre o email; ya NO hay que ingresar el ID a mano).
  */
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 
 import Avatar from "@/components/Avatar";
 import Button from "@/components/Button";
 import Modal from "@/components/Modal";
 import { useAuthStore, useProyectoStore, toast } from "@/store";
-import { usuariosApi } from "@/api/usuariosApi";
-import type { MiembroProyecto, RolEnProyecto, Usuario } from "@/types";
+import {
+  usuariosApi,
+  type UsuarioBusqueda,
+} from "@/api/usuariosApi";
+import type { MiembroProyecto, RolEnProyecto } from "@/types";
 
 // ======================================================================
 // Tipos
@@ -49,7 +53,17 @@ export function MiembrosProyectoModal({
 
   const usuarioActual = useAuthStore((s) => s.usuario);
 
-  const [idUsuarioNuevo, setIdUsuarioNuevo] = useState("");
+  // --- Selector con buscador de usuarios ---
+  const [busqueda, setBusqueda] = useState("");
+  const [resultados, setResultados] = useState<UsuarioBusqueda[]>([]);
+  const [seleccionado, setSeleccionado] = useState<UsuarioBusqueda | null>(
+    null,
+  );
+  const [listaAbierta, setListaAbierta] = useState(false);
+  const [buscando, setBuscando] = useState(false);
+  const [modoManual, setModoManual] = useState(false);
+  const [idManual, setIdManual] = useState("");
+
   const [rolNuevo, setRolNuevo] = useState<RolEnProyecto>("EDITOR");
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -60,9 +74,22 @@ export function MiembrosProyectoModal({
   const miMiembro = miembros.find((m) => m.id_usuario === usuarioActual?.id);
   const puedoGestionar = miMiembro?.rol_en_proyecto === "PROPIETARIO";
 
-  const [usuariosDisponibles, setUsuariosDisponibles] = useState<Usuario[]>([]);
-  const [cargandoUsuarios, setCargandoUsuarios] = useState(false);
-  const [puedeListarUsuarios, setPuedeListarUsuarios] = useState(true);
+  const idUsuarioNuevo = seleccionado ? String(seleccionado.id) : idManual;
+
+  // Cerrar el dropdown al hacer click fuera
+  const buscadorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    function onClickFuera(e: MouseEvent) {
+      if (
+        buscadorRef.current &&
+        !buscadorRef.current.contains(e.target as Node)
+      ) {
+        setListaAbierta(false);
+      }
+    }
+    document.addEventListener("mousedown", onClickFuera);
+    return () => document.removeEventListener("mousedown", onClickFuera);
+  }, []);
 
   // Cargar miembros al abrir
   /*useEffect(() => {
@@ -76,29 +103,49 @@ export function MiembrosProyectoModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, proyectoId]);
 
+  // ------------------------------------------------------------------
+  // Búsqueda de usuarios (debounce 300 ms) para el selector con buscador
+  // ------------------------------------------------------------------
   useEffect(() => {
     if (!open) return;
 
-    async function cargarUsuarios() {
-      setCargandoUsuarios(true);
-      try {
-        const { items } = await usuariosApi.listar({
-          limit: 200,
-          solo_activos: true,
-        });
-        setUsuariosDisponibles(items);
-        setPuedeListarUsuarios(true);
-      } catch (err) {
-        // Si no es ADMIN, el backend devuelve 403. Caemos al input de ID.
-        setPuedeListarUsuarios(false);
-        setUsuariosDisponibles([]);
-      } finally {
-        setCargandoUsuarios(false);
-      }
+    const termino = busqueda.trim();
+    if (modoManual || termino.length < 2) {
+      setResultados([]);
+      setListaAbierta(false);
+      return;
     }
 
-    void cargarUsuarios();
-  }, [open]);
+    let cancelada = false;
+    const t = window.setTimeout(async () => {
+      setBuscando(true);
+      try {
+        const items = await usuariosApi.buscar(termino, 20);
+        if (cancelada) return;
+        // Excluir los que ya son miembros del proyecto
+        const idsMiembros = new Set(
+          (proyectoActivo?.miembros ?? []).map((m) => m.id_usuario),
+        );
+        setResultados(items.filter((u) => !idsMiembros.has(u.id)));
+        setListaAbierta(true);
+      } catch (err) {
+        // Si el endpoint de búsqueda no está disponible (backend viejo),
+        // ofrecemos el ingreso manual de ID como fallback.
+        if (!cancelada) {
+          setResultados([]);
+          setModoManual(true);
+        }
+      } finally {
+        if (!cancelada) setBuscando(false);
+      }
+    }, 300);
+
+    return () => {
+      cancelada = true;
+      window.clearTimeout(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busqueda, open, modoManual]);
 
   // ------------------------------------------------------------------
   // Agregar miembro
@@ -109,7 +156,7 @@ export function MiembrosProyectoModal({
 
     const id = parseInt(idUsuarioNuevo, 10);
     if (!id || id <= 0) {
-      setError("Seleccioná o ingresá un ID de usuario válido");
+      setError("Buscá y seleccioná un usuario de la lista");
       return;
     }
 
@@ -121,7 +168,9 @@ export function MiembrosProyectoModal({
         rol_en_proyecto: rolNuevo,
       });
       toast.success("Miembro agregado");
-      setIdUsuarioNuevo("");
+      setSeleccionado(null);
+      setBusqueda("");
+      setIdManual("");
       setRolNuevo("EDITOR");
     } catch (err) {
       setError(
@@ -286,44 +335,119 @@ export function MiembrosProyectoModal({
             onSubmit={handleAgregar}
             className="flex flex-col gap-2 sm:flex-row"
           >
-            {puedeListarUsuarios ? (
-              <>
-                <select
-                  value={idUsuarioNuevo}
-                  onChange={(e) => {
-                    setIdUsuarioNuevo(e.target.value);
-                    if (error) setError(null);
-                  }}
-                  className="input-base flex-1"
-                  disabled={isLoading || cargandoUsuarios}
-                >
-                  <option value="">
-                    {cargandoUsuarios
-                      ? "Cargando usuarios…"
-                      : "Seleccioná un usuario…"}
-                  </option>
-                  {usuariosDisponibles
-                    .filter((u) => !miembros.some((m) => m.id_usuario === u.id))
-                    .map((u) => (
-                      <option key={u.id} value={u.id.toString()}>
-                        {u.nombre_completo} ({u.email})
-                      </option>
-                    ))}
-                </select>
-              </>
-            ) : (
+            {modoManual ? (
               <input
                 type="number"
                 min={1}
-                value={idUsuarioNuevo}
+                value={idManual}
                 onChange={(e) => {
-                  setIdUsuarioNuevo(e.target.value);
+                  setIdManual(e.target.value);
                   if (error) setError(null);
                 }}
-                placeholder="ID del usuario (no tenés permisos para listarlos)"
+                placeholder="ID del usuario (modo manual)"
                 className="input-base flex-1"
                 disabled={isLoading}
               />
+            ) : (
+              <div className="relative flex-1" ref={buscadorRef}>
+                {seleccionado ? (
+                  // --- Usuario seleccionado (chip) ---
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-brand-500/40 bg-brand-500/10 px-3 py-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-surface-100">
+                        {seleccionado.nombre_completo}
+                      </p>
+                      <p className="truncate text-xs text-surface-400">
+                        {seleccionado.email}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSeleccionado(null);
+                        setBusqueda("");
+                      }}
+                      className="rounded p-1 text-surface-400 hover:bg-surface-800 hover:text-surface-200"
+                      aria-label="Cambiar usuario"
+                    >
+                      <svg
+                        className="h-4 w-4"
+                        fill="none"
+                        viewBox="0 0 24 24"
+                        stroke="currentColor"
+                        strokeWidth={2}
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          d="M6 18L18 6M6 6l12 12"
+                        />
+                      </svg>
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <input
+                      type="text"
+                      value={busqueda}
+                      onChange={(e) => {
+                        setBusqueda(e.target.value);
+                        if (error) setError(null);
+                      }}
+                      onFocus={() => {
+                        if (resultados.length > 0) setListaAbierta(true);
+                      }}
+                      placeholder="Buscar usuario por nombre o email…"
+                      className="input-base w-full"
+                      disabled={isLoading}
+                      autoComplete="off"
+                    />
+                    {buscando && (
+                      <span className="absolute right-3 top-1/2 -translate-y-1/2">
+                        <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-surface-600 border-t-brand-500" />
+                      </span>
+                    )}
+
+                    {/* --- Dropdown de resultados --- */}
+                    {listaAbierta && (
+                      <div className="absolute z-20 mt-1 max-h-60 w-full overflow-y-auto rounded-md border border-surface-700 bg-surface-900 shadow-xl">
+                        {resultados.length === 0 ? (
+                          <p className="px-3 py-2 text-xs text-surface-500">
+                            Sin resultados para “{busqueda}”
+                          </p>
+                        ) : (
+                          resultados.map((u) => (
+                            <button
+                              key={u.id}
+                              type="button"
+                              onClick={() => {
+                                setSeleccionado(u);
+                                setListaAbierta(false);
+                                setBusqueda("");
+                              }}
+                              className="flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-surface-800"
+                            >
+                              <Avatar
+                                id={u.id}
+                                nombre={u.nombre_completo}
+                                size="sm"
+                              />
+                              <span className="min-w-0">
+                                <span className="block truncate text-sm text-surface-100">
+                                  {u.nombre_completo}
+                                </span>
+                                <span className="block truncate text-xs text-surface-500">
+                                  {u.email}
+                                </span>
+                              </span>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
             )}
 
             <select
@@ -350,7 +474,31 @@ export function MiembrosProyectoModal({
           </form>
 
           <p className="mt-2 text-xs text-surface-500">
-            Ingresá el ID del usuario registrado en la plataforma.
+            Buscá al usuario por nombre o email y seleccionálo de la lista.
+            {puedoGestionar && !modoManual && (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  onClick={() => setModoManual(true)}
+                  className="text-brand-400 underline-offset-2 hover:underline"
+                >
+                  Ingresar ID manualmente
+                </button>
+              </>
+            )}
+            {modoManual && (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  onClick={() => setModoManual(false)}
+                  className="text-brand-400 underline-offset-2 hover:underline"
+                >
+                  Volver al buscador
+                </button>
+              </>
+            )}
           </p>
         </div>
       )}

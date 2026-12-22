@@ -19,6 +19,7 @@
  * - Se registra como tipo `classNode` en React Flow.
  */
 
+import { Fragment } from 'react';
 import { Handle, Position, type NodeProps, type Node } from '@xyflow/react';
 
 import type { ClaseUML } from '@/types';
@@ -66,29 +67,39 @@ export function ClassNode({ data, selected }: NodeProps<ClassNodeType>) {
           : undefined
       }
     >
-      {/* Handles para relaciones */}
-      <Handle
-        type="target"
-        position={Position.Top}
-        className="!h-2 !w-2 !border-surface-900 !bg-surface-500"
-      />
-      <Handle
-        type="source"
-        position={Position.Bottom}
-        className="!h-2 !w-2 !border-surface-900 !bg-surface-500"
-      />
-      <Handle
-        type="target"
-        position={Position.Left}
-        id="left"
-        className="!h-2 !w-2 !border-surface-900 !bg-surface-500"
-      />
-      <Handle
-        type="source"
-        position={Position.Right}
-        id="right"
-        className="!h-2 !w-2 !border-surface-900 !bg-surface-500"
-      />
+      {/* Handles para relaciones — INVISIBLES y en los 4 lados.
+          Cada lado acepta conexiones de salida (source) y entrada (target),
+          y la arista (RelationshipEdge) calcula el punto de anclaje exacto
+          sobre el borde de la clase (línea recta UML 2.5.1). */}
+      {[Position.Top, Position.Bottom, Position.Left, Position.Right].map(
+        (pos) => {
+          const idLado = pos === Position.Top
+            ? 'top'
+            : pos === Position.Bottom
+              ? 'bottom'
+              : pos === Position.Left
+                ? 'left'
+                : 'right';
+          return (
+            <Fragment key={idLado}>
+              <Handle
+                type="source"
+                position={pos}
+                id={`src-${idLado}`}
+                className="!h-2.5 !w-2.5 !border-0 !bg-transparent !opacity-0"
+                isConnectableStart
+              />
+              <Handle
+                type="target"
+                position={pos}
+                id={`tgt-${idLado}`}
+                className="!h-2.5 !w-2.5 !border-0 !bg-transparent !opacity-0"
+                isConnectableEnd
+              />
+            </Fragment>
+          );
+        },
+      )}
 
       {/* -------- Compartimento 1: estereotipo + nombre -------- */}
       <div className="border-b border-surface-700 px-3 py-2 text-center">

@@ -50,12 +50,35 @@ export interface InteraccionIA {
   created_at: ISODateString;
 }
 
+export type ModoIA = 'nube' | 'local' | 'interno';
+
+export interface EstadoIA {
+  modo: ModoIA;
+  proveedor: string;
+  modelo_texto: string | null;
+  modelo_vision: string | null;
+  base_url: string | null;
+  internet_disponible: boolean;
+  ollama_disponible: boolean;
+  api_key_configurada: boolean;
+  detalle: string;
+}
+
 // ======================================================================
 // API
 // ======================================================================
 export const iaApi = {
   /**
-   * Envía un prompt de voz/texto a la IA (modo online).
+   * Estado actual de la IA: modo nube (online con API key), local
+   * (Ollama offline, gratuito) o interno (parsers sin IA). La UI lo
+   * consulta para mostrar en qué modo opera el asistente.
+   */
+  estado(): Promise<EstadoIA> {
+    return http.get<EstadoIA>('/ia/estado');
+  },
+
+  /**
+   * Envía un prompt de voz/texto a la IA.
    * El cliente decide después si aplica las acciones propuestas.
    */
   enviarPrompt(

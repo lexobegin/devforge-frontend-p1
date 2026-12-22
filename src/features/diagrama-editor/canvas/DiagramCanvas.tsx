@@ -10,7 +10,7 @@
  * - Cursor y selección en vivo (vía colaboracionStore)
  */
 
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -83,19 +83,40 @@ function DiagramCanvasInner() {
   const ajustarAGrid = useUIStore((s) => s.ajustarAGrid);
 
   // ------------------------------------------------------------------
-  // Derivar nodos y edges desde el store
+  // Nodos y aristas de React Flow (estado local del canvas)
+  //
+  // El store es la fuente de verdad de los DATOS, pero React Flow exige
+  // que los cambios visuales (drag, medición de nodos, selección) se
+  // apliquen sobre el MISMO arreglo que se pasa en `nodes`. Si el
+  // resultado de applyNodeChanges se descarta, React Flow nunca registra
+  // las dimensiones medidas de los nodos y lanza el error #015:
+  //   "It seems that you are trying to drag a node that is not initialized"
+  // (aparecía en consola cada vez que se arrastraba una clase).
   // ------------------------------------------------------------------
-  const nodes: Node[] = useMemo(
-    () =>
-      clases.map((c) => {
+  const [nodesUI, setNodesUI] = useState<Node[]>([]);
+  const [edgesUI, setEdgesUI] = useState<Edge[]>([]);
+
+  // Sincronizar store → canvas (conservando `measured` y `dragging` de la
+  // sesión anterior para no reinicializar los nodos en cada render)
+  useEffect(() => {
+    setNodesUI((prev) => {
+      const prevPorId = new Map(prev.map((n) => [n.id, n]));
+      return clases.map((c) => {
+        const id = `clase-${c.id}`;
+        const anterior = prevPorId.get(id);
         // ¿Algún colaborador tiene esta clase seleccionada?
         const colab = colaboradores.find(
           (co) => co.seleccion?.tipo === "clase" && co.seleccion.id === c.id,
         );
         return {
-          id: `clase-${c.id}`,
+          id,
           type: "classNode",
-          position: { x: Number(c.pos_x), y: Number(c.pos_y) },
+          // Durante un drag local respetamos la posición que maneja
+          // React Flow; el resto del tiempo manda el store.
+          position: anterior?.dragging
+            ? anterior.position
+            : { x: Number(c.pos_x), y: Number(c.pos_y) },
+          measured: anterior?.measured,
           data: {
             clase: c,
             seleccionadaPor: colab
@@ -104,12 +125,12 @@ function DiagramCanvasInner() {
           },
           selected: seleccion?.tipo === "clase" && seleccion.id === c.id,
         };
-      }),
-    [clases, seleccion, colaboradores],
-  );
+      });
+    });
+  }, [clases, colaboradores, seleccion]);
 
-  const edges: Edge[] = useMemo(
-    () =>
+  useEffect(() => {
+    setEdgesUI(
       relaciones.map((r) => ({
         id: `rel-${r.id}`,
         source: `clase-${r.id_clase_origen}`,
@@ -123,48 +144,55 @@ function DiagramCanvasInner() {
           nombre_asociacion: r.nombre_asociacion,
           rol_origen: r.rol_origen,
           rol_destino: r.rol_destino,
+          clase_asociacion_id: r.clase_asociacion_id ?? null,
         },
         selected: seleccion?.tipo === "relacion" && seleccion.id === r.id,
       })),
-    [relaciones, seleccion],
-  );
+    );
+  }, [relaciones, seleccion]);
 
   // ------------------------------------------------------------------
   // Handlers de React Flow
   // ------------------------------------------------------------------
   const onNodesChange = useCallback(
     (changes: NodeChange[]) => {
-      // Solo permitimos mover y seleccionar desde React Flow;
-      // la fuente de verdad es el store.
+      // 1) Aplicar los cambios visuales al estado local de React Flow
+      //    (posición durante el drag, dimensiones medidas, selección...).
+      //    Esto corrige el error #015.
+      setNodesUI((nodosActuales) => applyNodeChanges(changes, nodosActuales));
+
+      // 2) Replicar al store (fuente de verdad de datos + broadcast WS)
       for (const change of changes) {
         if (change.type === "position" && change.position && change.id) {
           const claseId = parseInt(change.id.replace("clase-", ""), 10);
-          moverClase(claseId, change.position.x, change.position.y);
-        } else if (change.type === "select" && change.id) {
-          if (change.selected) {
-            const claseId = parseInt(change.id.replace("clase-", ""), 10);
+          if (!Number.isNaN(claseId)) {
+            moverClase(claseId, change.position.x, change.position.y);
+          }
+        } else if (change.type === "select" && change.id && change.selected) {
+          const claseId = parseInt(change.id.replace("clase-", ""), 10);
+          if (!Number.isNaN(claseId)) {
             seleccionar({ tipo: "clase", id: claseId });
           }
         }
       }
-      // Aplicamos los cambios visuales para que React Flow no se queje
-      void applyNodeChanges(changes, nodes);
     },
-    //[moverClase, seleccionar, nodes]
     [moverClase, seleccionar],
   );
 
   const onEdgesChange = useCallback(
     (changes: EdgeChange[]) => {
+      setEdgesUI((aristasActuales) =>
+        applyEdgeChanges(changes, aristasActuales),
+      );
       for (const change of changes) {
         if (change.type === "select" && change.id && change.selected) {
           const relId = parseInt(change.id.replace("rel-", ""), 10);
-          seleccionar({ tipo: "relacion", id: relId });
+          if (!Number.isNaN(relId)) {
+            seleccionar({ tipo: "relacion", id: relId });
+          }
         }
       }
-      void applyEdgeChanges(changes, edges);
     },
-    //[seleccionar, edges]
     [seleccionar],
   );
 
@@ -199,16 +227,12 @@ function DiagramCanvasInner() {
       const origenId = parseInt(connection.source.replace("clase-", ""), 10);
       const destinoId = parseInt(connection.target.replace("clase-", ""), 10);
       try {
-        const relacionCreada = await crearRelacion({
+        // La relación se crea sin fijar handles: el anclaje visual lo
+        // resuelve RelationshipEdge (lado más cercano, línea recta).
+        await crearRelacion({
           id_clase_origen: origenId,
           id_clase_destino: destinoId,
           tipo_relacion: "ASOCIACION",
-        });
-        emisores.evento?.("relation_created", {
-          id: relacionCreada.id,
-          id_clase_origen: relacionCreada.id_clase_origen,
-          id_clase_destino: relacionCreada.id_clase_destino,
-          tipo_relacion: relacionCreada.tipo_relacion,
         });
         toast.success("Relación creada");
       } catch (err) {
@@ -217,7 +241,7 @@ function DiagramCanvasInner() {
         );
       }
     },
-    [crearRelacion, emisores],
+    [crearRelacion],
   );
 
   // Click en el canvas vacío → crear clase (si modo add-class)
@@ -234,26 +258,14 @@ function DiagramCanvasInner() {
       if (!nombre || !nombre.trim()) return;
 
       try {
-        /*await crearClase({
-          nombre: nombre.trim(),
-          //pos_x: position.x,
-          //pos_y: position.y,
-          pos_x: Math.round(position.x * 100) / 100,
-          pos_y: Math.round(position.y * 100) / 100,
-        });*/
-
         const claseCreada = await crearClase({
           nombre: nombre.trim(),
           pos_x: Math.round(position.x * 100) / 100,
           pos_y: Math.round(position.y * 100) / 100,
         });
-        emisores.evento?.("class_created", {
-          id: claseCreada.id,
-          nombre: claseCreada.nombre,
-          pos_x: claseCreada.pos_x,
-          pos_y: claseCreada.pos_y,
-          // ...
-        });
+
+        // La notificación a colaboradores la hace el store (class_created)
+        void claseCreada;
 
         toast.success(`Clase "${nombre.trim()}" creada`);
         setModoEditor("select");
@@ -263,7 +275,7 @@ function DiagramCanvasInner() {
         );
       }
     },
-    [modoEditor, screenToFlowPosition, crearClase, setModoEditor, emisores],
+    [modoEditor, screenToFlowPosition, crearClase, setModoEditor],
   );
 
   // ------------------------------------------------------------------
@@ -311,8 +323,8 @@ function DiagramCanvasInner() {
       <UmlMarkerDefs />
 
       <ReactFlow
-        nodes={nodes}
-        edges={edges}
+        nodes={nodesUI}
+        edges={edgesUI}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         onNodesChange={onNodesChange}

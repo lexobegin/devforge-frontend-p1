@@ -58,6 +58,8 @@ export type {
   RespuestaIA,
   ConfirmarAccionIARequest,
   InteraccionIA,
+  ModoIA,
+  EstadoIA,
 } from './iaApi';
 
 export type { VisionReconocimientoResponse } from './aiVisionApi';

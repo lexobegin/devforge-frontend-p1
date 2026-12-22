@@ -22,6 +22,7 @@ export type WSEventType =
   | 'class_created'
   | 'class_updated'
   | 'class_deleted'
+  | 'class_moved'
   | 'attribute_created'
   | 'attribute_updated'
   | 'attribute_deleted'

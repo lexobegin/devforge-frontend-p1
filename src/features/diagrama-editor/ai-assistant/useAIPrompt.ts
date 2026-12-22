@@ -227,6 +227,7 @@ interface AplicadoresLocales {
     nombre_asociacion?: string | null;
     rol_origen?: string | null;
     rol_destino?: string | null;
+    clase_asociacion_id?: number | null;
   }) => Promise<unknown>;
   getClases: () => Array<{ id: number; nombre: string }>;
 }
@@ -345,6 +346,17 @@ async function aplicarAccionLocal(
     if (!destino) throw new Error(`No se encontró la clase "${destinoNombre}"`);
     if (origen.id === destino.id) return; // evitar self-loop
 
+    // Clase de asociación (tabla intermedia M:N) por nombre → id
+    const claseAsocNombre = String(payload.clase_asociacion ?? '').trim();
+    let claseAsociacionId: number | null = null;
+    if (claseAsocNombre) {
+      const ac = _clasePorNombre(claseAsocNombre, ap.getClases());
+      claseAsociacionId = ac?.id ?? null;
+      if (claseAsociacionId === origen.id || claseAsociacionId === destino.id) {
+        claseAsociacionId = null;
+      }
+    }
+
     await ap.crearRelacion({
       id_clase_origen: origen.id,
       id_clase_destino: destino.id,
@@ -354,6 +366,7 @@ async function aplicarAccionLocal(
       nombre_asociacion: (payload.nombre_asociacion as string) ?? null,
       rol_origen: (payload.rol_origen as string) ?? null,
       rol_destino: (payload.rol_destino as string) ?? null,
+      clase_asociacion_id: claseAsociacionId,
     });
     return;
   }

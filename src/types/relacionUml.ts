@@ -31,6 +31,8 @@ export interface RelacionUML {
   nombre_asociacion: string | null;
   rol_origen: string | null;
   rol_destino: string | null;
+  /** Clase de asociación (tabla intermedia M:N) unida con línea discontinua. */
+  clase_asociacion_id: Id | null;
 }
 
 export interface RelacionUMLCreate {
@@ -42,6 +44,7 @@ export interface RelacionUMLCreate {
   nombre_asociacion?: string | null;
   rol_origen?: string | null;
   rol_destino?: string | null;
+  clase_asociacion_id?: Id | null;
 }
 
 export interface RelacionUMLUpdate {
@@ -53,6 +56,7 @@ export interface RelacionUMLUpdate {
   nombre_asociacion?: string | null;
   rol_origen?: string | null;
   rol_destino?: string | null;
+  clase_asociacion_id?: Id | null;
 }
 
 // ======================================================================

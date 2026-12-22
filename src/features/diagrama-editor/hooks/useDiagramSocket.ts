@@ -3,9 +3,11 @@
  * Hook que conecta el WebSocket de colaboración al `diagramaStore` y al
  * `colaboracionStore`.
  *
- * - Abre la conexión al montar.
- * - Envía eventos al servidor cuando el usuario hace cambios.
- * - Aplica cambios remotos al store (con `aplicarClaseRemota`, etc.).
+ * - Abre la conexión al montar y REGISTRA el emisor global del bus de
+ *   eventos (`diagramEventBus`), de modo que el `diagramaStore` puede
+ *   notificar sus mutaciones a los demás colaboradores en tiempo real.
+ * - Aplica cambios remotos al store (clases, atributos, operaciones,
+ *   relaciones, interfaces y posiciones en vivo durante el drag).
  * - Actualiza la lista de conectados y sus cursores.
  * - Cierra la conexión al desmontar.
  *
@@ -19,6 +21,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import { useAuthStore, useColaboracionStore, useDiagramaStore } from '@/store';
 import {
   createSocketClient,
+  registrarEmisorDiagrama,
   type SocketClient,
   type WSMessage,
 } from '@/websocket';
@@ -69,9 +72,24 @@ export function useDiagramSocket({
   // Acciones del diagramaStore para aplicar cambios remotos
   const aplicarClaseRemota = useDiagramaStore((s) => s.aplicarClaseRemota);
   const aplicarClaseEliminada = useDiagramaStore((s) => s.aplicarClaseEliminada);
+  const moverClaseRemota = useDiagramaStore((s) => s.moverClaseRemota);
+  const aplicarAtributoRemota = useDiagramaStore((s) => s.aplicarAtributoRemota);
+  const aplicarAtributoEliminada = useDiagramaStore(
+    (s) => s.aplicarAtributoEliminada
+  );
+  const aplicarOperacionRemota = useDiagramaStore(
+    (s) => s.aplicarOperacionRemota
+  );
+  const aplicarOperacionEliminada = useDiagramaStore(
+    (s) => s.aplicarOperacionEliminada
+  );
   const aplicarRelacionRemota = useDiagramaStore((s) => s.aplicarRelacionRemota);
   const aplicarRelacionEliminada = useDiagramaStore(
     (s) => s.aplicarRelacionEliminada
+  );
+  const aplicarInterfazRemota = useDiagramaStore((s) => s.aplicarInterfazRemota);
+  const aplicarInterfazEliminada = useDiagramaStore(
+    (s) => s.aplicarInterfazEliminada
   );
 
   // ------------------------------------------------------------------
@@ -141,6 +159,79 @@ export function useDiagramSocket({
           break;
         }
 
+        // Posición en vivo (drag del otro colaborador)
+        case 'class_moved': {
+          const claseId = payload.id as number | undefined;
+          if (
+            typeof claseId === 'number' &&
+            typeof payload.pos_x === 'number' &&
+            typeof payload.pos_y === 'number'
+          ) {
+            moverClaseRemota(
+              claseId,
+              payload.pos_x as number,
+              payload.pos_y as number
+            );
+          }
+          break;
+        }
+
+        // ---------- Cambios en atributos ----------
+        case 'attribute_created':
+        case 'attribute_updated': {
+          const claseId = (payload.clase_id ?? payload.id_clase) as
+            | number
+            | undefined;
+          const atributo = payload.atributo as
+            | { id: number; [k: string]: unknown }
+            | undefined;
+          if (typeof claseId === 'number' && atributo?.id) {
+            aplicarAtributoRemota(claseId, atributo as never);
+          }
+          break;
+        }
+
+        case 'attribute_deleted': {
+          const claseId = (payload.clase_id ?? payload.id_clase) as
+            | number
+            | undefined;
+          const atributoId = (payload.id ?? payload.id_atributo) as
+            | number
+            | undefined;
+          if (typeof claseId === 'number' && typeof atributoId === 'number') {
+            aplicarAtributoEliminada(claseId, atributoId);
+          }
+          break;
+        }
+
+        // ---------- Cambios en operaciones ----------
+        case 'operation_created':
+        case 'operation_updated': {
+          const claseId = (payload.clase_id ?? payload.id_clase) as
+            | number
+            | undefined;
+          const operacion = payload.operacion as
+            | { id: number; [k: string]: unknown }
+            | undefined;
+          if (typeof claseId === 'number' && operacion?.id) {
+            aplicarOperacionRemota(claseId, operacion as never);
+          }
+          break;
+        }
+
+        case 'operation_deleted': {
+          const claseId = (payload.clase_id ?? payload.id_clase) as
+            | number
+            | undefined;
+          const operacionId = (payload.id ?? payload.id_operacion) as
+            | number
+            | undefined;
+          if (typeof claseId === 'number' && typeof operacionId === 'number') {
+            aplicarOperacionEliminada(claseId, operacionId);
+          }
+          break;
+        }
+
         // ---------- Cambios en relaciones ----------
         case 'relation_created':
         case 'relation_updated':
@@ -153,11 +244,20 @@ export function useDiagramSocket({
           break;
         }
 
+        // ---------- Cambios en interfaces ----------
+        case 'interface_created':
+        case 'interface_updated':
+          aplicarInterfazRemota(payload as never);
+          break;
+
+        case 'interface_deleted': {
+          const ifId = (payload.id ?? payload.id_interfaz) as number | undefined;
+          if (typeof ifId === 'number') aplicarInterfazEliminada(ifId);
+          break;
+        }
+
         // ---------- Eventos no manejados ----------
         default:
-          // Los cambios de atributos/operaciones se reflejan recargando
-          // la clase completa desde el backend (para simplificar).
-          // En iteraciones futuras se pueden aplicar incrementalmente.
           break;
       }
     },
@@ -170,8 +270,15 @@ export function useDiagramSocket({
       setConectados,
       aplicarClaseRemota,
       aplicarClaseEliminada,
+      moverClaseRemota,
+      aplicarAtributoRemota,
+      aplicarAtributoEliminada,
+      aplicarOperacionRemota,
+      aplicarOperacionEliminada,
       aplicarRelacionRemota,
       aplicarRelacionEliminada,
+      aplicarInterfazRemota,
+      aplicarInterfazEliminada,
     ]
   );
 
@@ -199,7 +306,15 @@ export function useDiagramSocket({
     client.connect();
     clientRef.current = client;
 
+    // Registrar el emisor global: a partir de aquí, las mutaciones del
+    // diagramaStore (crearClase, agregarAtributo, crearRelacion, etc.)
+    // se propagan por WS a los demás colaboradores en tiempo real.
+    registrarEmisorDiagrama((type, payload) => {
+      client.sendDiagramEvent(type, payload);
+    });
+
     return () => {
+      registrarEmisorDiagrama(null);
       client.close();
       clientRef.current = null;
       limpiarColaboracion();

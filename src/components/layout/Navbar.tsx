@@ -13,6 +13,7 @@ import { Link } from 'react-router-dom';
 
 import Avatar from '@/components/Avatar';
 import { useAuthStore, useUIStore } from '@/store';
+import { NotificacionesDropdown } from '@/features/notificaciones';
 
 import { useOnlineStatus } from '@/hooks/useOnlineStatus';
 
@@ -88,8 +89,10 @@ export function Navbar() {
 
       {/* --- Derecha: notificaciones + usuario --- */}
       <div className="flex items-center gap-2">
-        {/* Notificaciones (placeholder — Fase 12) */}
-        {/* <NotificacionesDropdown /> */}
+        {/* Notificaciones: campana + dropdown (badge de no leídas).
+            Al agregar un miembro a un proyecto, el invitado recibe una
+            notificación MIEMBRO_AGREGADO visible aquí. */}
+        <NotificacionesDropdown />
 
         {/* Menú de usuario */}
         {usuario && (
